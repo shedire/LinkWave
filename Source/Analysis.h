@@ -4,7 +4,9 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <locale>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -189,15 +191,26 @@ inline Key detectKey (const std::vector<float>& x, double sr)
 // BPM и тональность из названия видео. 0 / -1 = в названии не указано.
 struct TitleInfo { double bpm = 0.0; int root = -1; bool minor = false; };
 
+// Дробный BPM ("118.135" или "118,135") независимо от региональных настроек Windows
+inline double toNumber (std::string text)
+{
+    std::replace (text.begin(), text.end(), ',', '.');
+    std::istringstream in (text);
+    in.imbue (std::locale::classic());
+    double v = 0.0;
+    in >> v;
+    return v;
+}
+
 inline TitleInfo parseTitle (const std::string& t)
 {
     TitleInfo info;
     std::smatch m;
 
-    static const std::regex bpmAfter ("(^|[^0-9])([0-9]{2,3}) ?[Bb][Pp][Mm]");
-    static const std::regex bpmBefore ("[Bb][Pp][Mm] ?[-:=]? ?([0-9]{2,3})([^0-9]|$)");
-    if (std::regex_search (t, m, bpmAfter))       info.bpm = std::stod (m[2].str());
-    else if (std::regex_search (t, m, bpmBefore)) info.bpm = std::stod (m[1].str());
+    static const std::regex bpmAfter ("(^|[^0-9])([0-9]{2,3}([.,][0-9]{1,3})?) ?[Bb][Pp][Mm]");
+    static const std::regex bpmBefore ("[Bb][Pp][Mm] ?[-:=]? ?([0-9]{2,3}([.,][0-9]{1,3})?)([^0-9]|$)");
+    if (std::regex_search (t, m, bpmAfter))       info.bpm = toNumber (m[2].str());
+    else if (std::regex_search (t, m, bpmBefore)) info.bpm = toNumber (m[1].str());
     if (info.bpm < 50 || info.bpm > 220) info.bpm = 0.0;
 
     // "C# minor", "A min", "Fmaj"  или коротко: "F#m", "Am"
