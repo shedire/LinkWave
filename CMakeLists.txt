@@ -15,7 +15,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(BeatGrab
-  PRODUCT_NAME "BeatGrab"
+  PRODUCT_NAME "LinkWave"
   COMPANY_NAME "HomeStudio"
   PLUGIN_MANUFACTURER_CODE Hmst
   PLUGIN_CODE Btgr
