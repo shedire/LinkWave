@@ -4,6 +4,8 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <regex>
+#include <string>
 #include <vector>
 
 namespace analysis
@@ -182,5 +184,62 @@ inline Key detectKey (const std::vector<float>& x, double sr)
         }
     result.margin = best - second;
     return result;
+}
+
+// BPM и тональность из названия видео. 0 / -1 = в названии не указано.
+struct TitleInfo { double bpm = 0.0; int root = -1; bool minor = false; };
+
+inline TitleInfo parseTitle (const std::string& t)
+{
+    TitleInfo info;
+    std::smatch m;
+
+    static const std::regex bpmAfter ("(^|[^0-9])([0-9]{2,3}) ?[Bb][Pp][Mm]");
+    static const std::regex bpmBefore ("[Bb][Pp][Mm] ?[-:=]? ?([0-9]{2,3})([^0-9]|$)");
+    if (std::regex_search (t, m, bpmAfter))       info.bpm = std::stod (m[2].str());
+    else if (std::regex_search (t, m, bpmBefore)) info.bpm = std::stod (m[1].str());
+    if (info.bpm < 50 || info.bpm > 220) info.bpm = 0.0;
+
+    // "C# minor", "A min", "Fmaj"  или коротко: "F#m", "Am"
+    static const std::regex full ("(^|[^A-Za-z])([A-G])(#|b)? ?(minor|Minor|MINOR|min|Min|MIN|major|Major|MAJOR|maj|Maj|MAJ)($|[^A-Za-z])");
+    static const std::regex brief ("(^|[^A-Za-z'])([A-G])(#|b)?(m)($|[^A-Za-z'])");
+    bool found = std::regex_search (t, m, full);
+    if (! found && std::regex_search (t, m, brief))
+        found = ! (m[2].str() == "A" && m[3].str().empty()
+                   && (m.prefix().str() + m[1].str()).find ("I ") != std::string::npos);   // "I Am"
+    if (found)
+    {
+        const int base[7] = { 9, 11, 0, 2, 4, 5, 7 };   // A B C D E F G
+        int root = base[m[2].str()[0] - 'A'];
+        if (m[3].str() == "#") root += 1;
+        if (m[3].str() == "b") root += 11;
+        const auto mode = m[4].str();
+        info.root = root % 12;
+        info.minor = mode == "m" || mode[1] == 'i' || mode[1] == 'I';
+    }
+    return info;
+}
+
+// Название важнее; из описания берём только строки со словами BPM / KEY / тональность,
+// чтобы случайное "Am" в тексте не принять за тональность.
+inline TitleInfo parseInfo (const std::string& title, const std::string& description)
+{
+    TitleInfo info = parseTitle (title);
+    static const std::regex marker ("[Bb][Pp][Mm]|[Kk][Ee][Yy]|KEY|[Тт]ональность|ТОНАЛЬНОСТЬ");
+
+    size_t pos = 0;
+    while (pos < description.size())
+    {
+        auto end = description.find ('\n', pos);
+        if (end == std::string::npos) end = description.size();
+        const auto line = description.substr (pos, std::min<size_t> (end - pos, 300));
+        pos = end + 1;
+        if (! std::regex_search (line, marker)) continue;
+
+        const auto found = parseTitle (line);
+        if (info.bpm <= 0 && found.bpm > 0) info.bpm = found.bpm;
+        if (info.root < 0 && found.root >= 0) { info.root = found.root; info.minor = found.minor; }
+    }
+    return info;
 }
 } // namespace analysis

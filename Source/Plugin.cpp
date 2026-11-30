@@ -62,8 +62,8 @@ public:
             "--js-runtimes", "deno:" + deno.getFullPathName(),
             "--ffmpeg-location", bin.getFullPathName(),
             "-f", "bestaudio/best", "-x", "--audio-format", "wav",
-            "--windows-filenames",
-            "-o", job.getChildFile ("%(title).80B.%(ext)s").getFullPathName(),
+            "--windows-filenames", "--write-description",
+            "-o", job.getChildFile ("%(title).150B.%(ext)s").getFullPathName(),
             "--", url };
 
         juce::ChildProcess proc;
@@ -120,19 +120,28 @@ private:
 
         static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
+        // то, что написал битмейкер в названии или описании, надёжнее анализа
+        const auto notes = file.getParentDirectory().findChildFiles (juce::File::findFiles, false, "*.description");
+        const auto description = notes.isEmpty() ? juce::String() : notes.getReference (0).loadFileAsString();
+        const auto title = analysis::parseInfo (file.getFileNameWithoutExtension().toStdString(),
+                                                description.toStdString());
+
         update ([&] (Snapshot& s)
         {
-            s.bpm = bpm;
-            if (key.root >= 0)
+            auto shown = key;
+            if (title.root >= 0) { shown.root = title.root; shown.minor = title.minor; shown.margin = 1.0; }
+            s.bpm = title.bpm > 0 ? title.bpm : bpm;
+            if (shown.root >= 0)
             {
-                s.keyText = juce::String (names[key.root]) + (key.minor ? " minor" : " major");
-                const int rel = (key.root + (key.minor ? 3 : 9)) % 12;
-                s.relativeText = ru ("Параллельная (те же ноты): ") + names[rel] + (key.minor ? " major" : " minor");
-                if (key.margin < 0.05) s.relativeText << ru ("  · проверь на слух");
+                s.keyText = juce::String (names[shown.root]) + (shown.minor ? " minor" : " major");
+                const int rel = (shown.root + (shown.minor ? 3 : 9)) % 12;
+                s.relativeText = ru ("Параллельная (те же ноты): ") + names[rel] + (shown.minor ? " major" : " minor");
+                if (shown.margin < 0.05) s.relativeText << ru ("  · проверь на слух");
                 s.tuningText = ru ("Строй бита: ") + juce::String (440.0 * std::pow (2.0, key.cents / 1200.0), 1) + ru (" Гц");
             }
             s.busy = false;
-            s.status = ru ("Готово. Перетащи файл на плейлист");
+            s.status = ru ("Готово. BPM: ") + ru (title.bpm > 0 ? "от битмейкера" : "анализ")
+                       + ru (", key: ") + ru (title.root >= 0 ? "от битмейкера" : "анализ");
         });
     }
 
