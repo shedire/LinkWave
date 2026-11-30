@@ -29,23 +29,32 @@ static juce::File dataDir()
 
 static juce::File tool (const char* name) { return dataDir().getChildFile ("bin").getChildFile (name); }
 
-static juce::File saveFolder()
+static String setting (const char* name)
 {
     if (auto x = juce::parseXML (dataDir().getChildFile ("settings.xml")))
-    {
-        const auto path = x->getStringAttribute ("folder");
-        if (juce::File::isAbsolutePath (path)) return juce::File (path);
-    }
+        return x->getStringAttribute (name);
+    return {};
+}
+
+static void setSetting (const char* name, const String& value)
+{
+    dataDir().createDirectory();
+    const auto file = dataDir().getChildFile ("settings.xml");
+    auto x = juce::parseXML (file);
+    if (x == nullptr) x = std::make_unique<juce::XmlElement> ("settings");
+    x->setAttribute (name, value);
+    x->writeTo (file);
+}
+
+static juce::File saveFolder()
+{
+    const auto path = setting ("folder");
+    if (juce::File::isAbsolutePath (path)) return juce::File (path);
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("BeatGrab");
 }
 
-static void setSaveFolder (const juce::File& folder)
-{
-    dataDir().createDirectory();
-    juce::XmlElement x ("settings");
-    x.setAttribute ("folder", folder.getFullPathName());
-    x.writeTo (dataDir().getChildFile ("settings.xml"));
-}
+static void setSaveFolder (const juce::File& folder) { setSetting ("folder", folder.getFullPathName()); }
+static bool useMp3() { return setting ("format") == "mp3"; }
 
 static bool isAudio (const juce::File& f) { return f.hasFileExtension ("wav;mp3;flac;aif;aiff;ogg"); }
 
@@ -171,7 +180,9 @@ private:
         const auto folder = saveFolder();
         if (! folder.createDirectory()) return fail ("Can't write to the selected folder");
 
-        // yt-dlp работает во временной папке, в выбранную попадает только готовый WAV
+        // yt-dlp работает во временной папке, в выбранную попадает только готовый файл
+        const bool mp3 = useMp3();
+        const String ext = mp3 ? "mp3" : "wav";
         const auto temp = juce::File::getSpecialLocation (juce::File::tempDirectory)
                               .getChildFile ("beatgrab_" + juce::Uuid().toString());
         temp.createDirectory();
@@ -182,12 +193,13 @@ private:
             "--socket-timeout", "20",
             "--js-runtimes", "deno:" + tool ("deno.exe").getFullPathName(),
             "--ffmpeg-location", tool ("ffmpeg.exe").getParentDirectory().getFullPathName(),
-            "-f", "bestaudio/best", "-x", "--audio-format", "wav",
+            "-f", "bestaudio/best", "-x", "--audio-format", ext,
+            "--audio-quality", mp3 ? "320K" : "0",
             "--windows-filenames", "--write-description",
             "-P", temp.getFullPathName(), "-o", "%(title).150B.%(ext)s",
             "--", url };
 
-        const auto log = execute (args, [this] (const String& line)
+        const auto log = execute (args, [this, mp3] (const String& line)
         {
             if (line.startsWith ("[download]") && line.containsChar ('%'))
             {
@@ -199,21 +211,22 @@ private:
                                                   s.status = "Downloading  " + String ((int) pct) + "%"; });
             }
             else if (line.startsWith ("[ExtractAudio]"))
-                update ([] (Snapshot& s) { s.progress = 0.88; s.status = "Converting to WAV..."; });
+                update ([mp3] (Snapshot& s) { s.progress = 0.88;
+                                              s.status = mp3 ? "Converting to MP3..." : "Converting to WAV..."; });
         });
         if (threadShouldExit()) return;
         dataDir().createDirectory();
         dataDir().getChildFile ("last_log.txt").replaceWithText (log);
 
-        const auto wavs = temp.findChildFiles (juce::File::findFiles, false, "*.wav");
-        if (wavs.isEmpty()) return fail (explain (log));
+        const auto results = temp.findChildFiles (juce::File::findFiles, false, "*." + ext);
+        if (results.isEmpty()) return fail (explain (log));
 
         const auto notes = temp.findChildFiles (juce::File::findFiles, false, "*.description");
         const auto description = notes.isEmpty() ? String() : notes.getReference (0).loadFileAsString();
 
-        auto target = folder.getChildFile (wavs.getReference (0).getFileName());
+        auto target = folder.getChildFile (results.getReference (0).getFileName());
         if (target.exists()) target = target.getNonexistentSibling();
-        if (! wavs.getReference (0).moveFileTo (target)) return fail ("Can't save to the selected folder");
+        if (! results.getReference (0).moveFileTo (target)) return fail ("Can't save to the selected folder");
 
         runAnalysis (target, description);
     }
@@ -270,8 +283,9 @@ private:
         const auto folder = saveFolder();
         if (! folder.createDirectory()) return fail ("Can't write to the selected folder");
 
+        const bool mp3 = useMp3();
         const auto name = input.getFileNameWithoutExtension()
-                          + " (" + (amount > 0 ? "+" : "") + String (amount) + " st).wav";
+                          + " (" + (amount > 0 ? "+" : "") + String (amount) + " st)." + (mp3 ? "mp3" : "wav");
         auto target = folder.getChildFile (name);
         if (target.exists()) target = target.getNonexistentSibling();
 
@@ -286,9 +300,12 @@ private:
         const double ratio = std::pow (2.0, amount / 12.0);
         auto convert = [&] (const String& filter)
         {
-            return execute ({ tool ("ffmpeg.exe").getFullPathName(), "-hide_banner", "-nostdin", "-y",
-                              "-i", input.getFullPathName(), "-vn", "-af", filter,
-                              "-c:a", "pcm_s24le", target.getFullPathName() }, [] (const String&) {});
+            juce::StringArray args { tool ("ffmpeg.exe").getFullPathName(), "-hide_banner", "-nostdin", "-y",
+                                     "-i", input.getFullPathName(), "-vn", "-af", filter };
+            if (mp3) args.addArray (juce::StringArray { "-c:a", "libmp3lame", "-b:a", "320k" });
+            else     args.addArray (juce::StringArray { "-c:a", "pcm_s24le" });
+            args.add (target.getFullPathName());
+            return execute (args, [] (const String&) {});
         };
 
         // rubberband звучит лучше; если его нет в сборке ffmpeg, берём запасной способ
@@ -347,7 +364,7 @@ public:
 
     Worker worker;
 
-    const String getName() const override { return "BeatGrab"; }
+    const String getName() const override { return "LinkWave"; }
     void prepareToPlay (double, int) override {}
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}   // звук проходит без изменений
@@ -456,7 +473,7 @@ public:
     void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool down) override
     {
         const auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-        const bool primary = b.getComponentID() == "primary";
+        const bool primary = b.getComponentID() == "primary" || b.getToggleState();
         auto fill = primary ? theme::accent : theme::card;
         if (over) fill = fill.brighter (primary ? 0.25f : 0.12f);
         if (down) fill = fill.darker (0.2f);
@@ -468,7 +485,7 @@ public:
     void drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool) override
     {
         g.setFont (theme::font (theme::semibold, 14.0f));
-        const auto colour = b.getComponentID() == "primary" ? theme::background : theme::soft;
+        const auto colour = b.getComponentID() == "primary" || b.getToggleState() ? theme::background : theme::soft;
         g.setColour (colour.withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
         g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred);
     }
@@ -523,7 +540,7 @@ public:
     explicit Editor (Processor& p) : AudioProcessorEditor (p), proc (p)
     {
         setLookAndFeel (&style);
-        for (auto* c : std::initializer_list<juce::Component*> { &menu, &link, &paste, &go, &change, &open,
+        for (auto* c : std::initializer_list<juce::Component*> { &menu, &wav, &mp3, &link, &paste, &go, &change, &open,
                                                                 &half, &twice, &down, &up, &make, &browse, &tile })
             addAndMakeVisible (c);
 
@@ -545,6 +562,15 @@ public:
         browse.onClick = [this] { chooseFile(); };
         menu.onClick = [this] { showMenu(); };
 
+        for (auto* b : { &wav, &mp3 })
+        {
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (1);
+        }
+        (useMp3() ? mp3 : wav).setToggleState (true, juce::dontSendNotification);
+        wav.onClick = [this] { if (wav.getToggleState()) setSetting ("format", "wav"); };
+        mp3.onClick = [this] { if (mp3.getToggleState()) setSetting ("format", "mp3"); };
+
         folder = saveFolder();
         semitones = proc.worker.get().shift;
         setSize (600, 660);
@@ -564,7 +590,7 @@ public:
         label (g, "FL STUDIO  " + utf ("\xc2\xb7") + "  BEAT IMPORT", { 28, 22, 400, 14 }, theme::accent);
         g.setFont (theme::font (theme::display, 40.0f, -0.01f));
         g.setColour (theme::text);
-        g.drawText ("BeatGrab", 26, 40, 400, 44, juce::Justification::centredLeft);
+        g.drawText ("LinkWave", 26, 40, 400, 44, juce::Justification::centredLeft);
 
         label (g, "SAVE TO", { 28, 140, 70, 30 }, theme::muted);
         g.setFont (theme::font (theme::regular, 13.0f));
@@ -645,6 +671,8 @@ public:
     void resized() override
     {
         menu.setBounds (500, 28, 72, 32);
+        wav.setBounds (300, 28, 72, 32);
+        mp3.setBounds (378, 28, 72, 32);
         link.setBounds (28, 94, 336, 40);
         paste.setBounds (372, 94, 84, 40);
         go.setBounds (464, 94, 108, 40);
@@ -751,6 +779,8 @@ private:
         if (shown.file == juce::File() && shown.busy) semitones = 0;   // новый бит
         const bool idle = ! shown.busy, ready = shown.file.existsAsFile();
         go.setEnabled (idle);
+        wav.setEnabled (idle);
+        mp3.setEnabled (idle);
         browse.setEnabled (idle);
         half.setEnabled (idle && shown.bpm > 0);
         twice.setEnabled (idle && shown.bpm > 0);
@@ -768,7 +798,7 @@ private:
     Snapshot shown;
     juce::File folder;
     juce::TextEditor link;
-    juce::TextButton menu { "Menu" }, paste { "Paste" }, go { "Download" }, change { "Change" }, open { "Open" },
+    juce::TextButton menu { "Menu" }, wav { "WAV" }, mp3 { "MP3" }, paste { "Paste" }, go { "Download" }, change { "Change" }, open { "Open" },
                      half { utf ("\xc3\xb7 2") }, twice { utf ("\xc3\x97 2") }, down { utf ("\xe2\x88\x92") },
                      up { "+" }, make { "Create copy" }, browse { "Open file" };
     DragTile tile;
